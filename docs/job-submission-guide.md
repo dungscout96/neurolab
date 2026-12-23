@@ -79,6 +79,8 @@ Each cluster has a YAML profile defining its paths, SLURM defaults, modules, and
 
 **jamming** — Personal dev GPU workstation at `100.113.196.11`. No SLURM — jobs run directly via SSH. System CUDA, no module loading. Connects via IP directly (no 2FA).
 
+**amusing** — UCSD GPU workstation (RTX 4090) at `amusing.ucsd.edu`, not publicly reachable. No SLURM — jobs run directly via SSH. Storage under `/mnt/win2/dtyoung`. Connects via `ssh amusing`, an alias whose `ProxyJump dung@jamming.ucsd.edu` hops through jamming (see the header of `profiles/amusing.yaml`).
+
 **local** — Fallback for local development. No SSH, no SLURM.
 
 ### Listing and Inspecting Clusters

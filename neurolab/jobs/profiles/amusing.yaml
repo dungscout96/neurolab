@@ -1,0 +1,34 @@
+# Amusing — UCSD GPU workstation, not publicly reachable.
+# Direct execution (no SLURM). SSH goes through jamming via ProxyJump,
+# configured in ~/.ssh/config:
+#
+#   Host amusing
+#       HostName amusing.ucsd.edu
+#       User dtyoung
+#       ProxyJump dung@jamming.ucsd.edu
+#       ControlMaster auto
+#       ControlPath ~/.ssh/sockets/%r@%h-%p
+#       ControlPersist 12h
+name: amusing
+scheduler: local
+hostname_patterns:
+  - amusing
+
+login_host: amusing.ucsd.edu
+ssh_alias: amusing  # Host entry in ~/.ssh/config (carries the ProxyJump)
+
+paths:
+  data: /mnt/win2/dtyoung/data
+  scratch: /mnt/win2/dtyoung/scratch
+  results: /mnt/win2/dtyoung/results
+  conda_envs: /mnt/win2/dtyoung/conda_envs
+  cache: /mnt/win2/dtyoung/.cache/neurolab
+
+modules: []  # System CUDA, no module loading
+
+conda_env: ""  # Use active environment
+
+env_vars:
+  WANDB_MODE: online
+  HF_HOME: /mnt/win2/dtyoung/.cache/huggingface
+  MNE_DATA: /mnt/win2/dtyoung/mne_data
