@@ -142,7 +142,7 @@ def test_slurm_script_render():
     assert "#!/usr/bin/env bash" in script
     assert "#SBATCH --job-name=train_run" in script
     assert "#SBATCH --partition=gpu-shared" in script
-    assert "#SBATCH --account=csd403" in script
+    assert f"#SBATCH --account={cfg.slurm.account}" in script
     assert "#SBATCH --gpus=1" in script
     assert "#SBATCH --time=04:00:00" in script
     assert "cd /expanse/projects/nemar/dtyoung/OpenEEG-Bench" in script
@@ -176,11 +176,12 @@ def test_slurm_account_override():
     """Job-level ``account`` should override the cluster profile's default."""
     job = Job(
         name="t", cluster="expanse", repo_path="/repo", command="echo",
-        account="ddp483",
+        account="other-account",
     )
     cfg = get_cluster("expanse")
+    assert cfg.slurm.account != "other-account"
     script = _render_slurm_script(job, cfg)
-    assert "#SBATCH --account=ddp483" in script
+    assert "#SBATCH --account=other-account" in script
     # Default account from profile should NOT also appear.
     assert script.count("#SBATCH --account=") == 1
 
@@ -189,12 +190,12 @@ def test_slurm_partition_and_account_override_together():
     """Switching to a CPU partition typically also needs a matching CPU account."""
     job = Job(
         name="t", cluster="expanse", repo_path="/repo", command="echo",
-        partition="shared", account="csd403", gpus=0,
+        partition="shared", account="other-cpu-account", gpus=0,
     )
     cfg = get_cluster("expanse")
     script = _render_slurm_script(job, cfg)
     assert "#SBATCH --partition=shared" in script
-    assert "#SBATCH --account=csd403" in script
+    assert "#SBATCH --account=other-cpu-account" in script
     assert "#SBATCH --gpus=" not in script
 
 
@@ -204,7 +205,8 @@ def test_slurm_delta_different_from_expanse():
     cfg = get_cluster("delta")
     script = _render_slurm_script(job, cfg)
     assert "#SBATCH --partition=gpuA100x4" in script
-    assert "#SBATCH --account=bcfj-delta-gpu" in script
+    assert f"#SBATCH --account={cfg.slurm.account}" in script
+    assert cfg.slurm.account != get_cluster("expanse").slurm.account
     assert "module load anaconda3_gpu" in script
 
 

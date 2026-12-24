@@ -42,7 +42,7 @@ def test_get_cluster_expanse():
     assert expanse.is_hpc is True
     assert expanse.slurm is not None
     assert expanse.slurm.partition == "gpu-shared"
-    assert expanse.slurm.account == "csd403"
+    assert expanse.slurm.account == "ddp483"
     assert "gpu" in expanse.modules
     assert "HF_HOME" in expanse.env_vars
 
