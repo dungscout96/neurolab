@@ -5,7 +5,9 @@ batch monitoring utilities. All queries run via SSH using the
 cluster's ssh_target.
 
 For SLURM clusters: uses squeue (active) and sacct (completed).
-For non-SLURM clusters: uses ps and /proc to check PID status.
+For non-SLURM clusters: reads the local scheduler's state folders
+(neurolab/jobs/local.py). Either way, ids are job ids, '<id>_<i>' is task i
+of an array job, and states use SLURM's names.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from neurolab.jobs.submit import ssh_run
 
 
 class JobState(str, Enum):
-    """Job states (covers both SLURM and PID-based jobs)."""
+    """Job states, SLURM's names, for SLURM and local jobs alike."""
 
     PENDING = "PENDING"
     RUNNING = "RUNNING"
@@ -50,7 +52,7 @@ class JobState(str, Enum):
 
 @dataclass
 class JobStatus:
-    """Status information for a job (SLURM or PID-based)."""
+    """Status information for a job (SLURM or local scheduler)."""
 
     job_id: str
     name: str
@@ -86,11 +88,11 @@ def monitor_jobs(
     """Get the current status of one or more jobs.
 
     Automatically picks the right monitoring strategy:
-    - SLURM clusters: squeue/sacct by job ID
-    - Non-SLURM clusters: ps/proc by PID
+    - SLURM clusters: squeue/sacct
+    - Non-SLURM clusters: the local scheduler's state folders
 
     Args:
-        job_ids: List of job IDs (SLURM IDs or PIDs) to check.
+        job_ids: Job ids as returned by Job.submit() ('<id>_<i>' for array task i).
         cluster: Cluster name.
 
     Returns:
@@ -101,7 +103,7 @@ def monitor_jobs(
     if cfg.is_hpc:
         return _monitor_slurm(job_ids, cfg)
     else:
-        return _monitor_pids(job_ids, cfg)
+        return _monitor_local(job_ids, cfg)
 
 
 # ── SLURM monitoring ────────────────────────────────────────────────
@@ -178,62 +180,40 @@ def _check_sacct(job_id: str, cluster: ClusterConfig) -> JobStatus | None:
 # ── PID-based monitoring (non-SLURM) ────────────────────────────────
 
 
-def _monitor_pids(job_ids: list[str], cfg: ClusterConfig) -> list[JobStatus]:
-    """Monitor jobs by PID via ps on a non-SLURM cluster.
+def _monitor_local(job_ids: list[str], cfg: ClusterConfig) -> list[JobStatus]:
+    """Jobs of the local scheduler (neurolab/jobs/local.py)."""
+    from neurolab.jobs.local import parse_status_line, status_script
 
-    For each PID:
-    - If ps finds it running → RUNNING with elapsed time
-    - If ps doesn't find it → check /proc/<pid>/status for exit code
-      - exit 0 → COMPLETED
-      - exit != 0 → FAILED
-      - /proc gone → COMPLETED (process exited and was reaped)
-    """
-    results: list[JobStatus] = []
-
-    # Batch-check all PIDs in a single SSH call
-    pids_csv = ",".join(job_ids)
-    cmd = f"ps -p {pids_csv} -o pid=,stat=,etime=,comm= 2>/dev/null || true"
-    result = ssh_run(cfg, cmd, check=False, timeout=15)
-
-    # Parse ps output into a lookup: pid → (stat, etime, comm)
-    running: dict[str, tuple[str, str, str]] = {}
+    if not job_ids:
+        return []
+    result = ssh_run(cfg, "bash -s", stdin=status_script(cfg, job_ids), check=False, timeout=30)
+    known: dict[str, JobStatus] = {}
     for line in result.stdout.strip().splitlines():
-        parts = line.split(None, 3)
-        if len(parts) >= 3:
-            pid = parts[0].strip()
-            stat = parts[1].strip()
-            etime = parts[2].strip()
-            comm = parts[3].strip() if len(parts) > 3 else ""
-            running[pid] = (stat, etime, comm)
+        st = parse_status_line(line, node=cfg.name)
+        if st is not None:
+            known[st.job_id] = st
+    return [known.get(j) or JobStatus(job_id=j, name="", state=JobState.UNKNOWN,
+                                      node=cfg.name, reason="no such job on this machine")
+            for j in job_ids]
 
-    for pid in job_ids:
-        if pid in running:
-            stat, etime, comm = running[pid]
-            # ps STAT codes: S=sleeping, R=running, T=stopped, Z=zombie, D=uninterruptible
-            if stat.startswith("Z"):
-                state = JobState.FAILED
-            else:
-                state = JobState.RUNNING
-            results.append(JobStatus(
-                job_id=pid,
-                name=comm,
-                state=state,
-                elapsed=etime,
-                node=cfg.name,
-            ))
-        else:
-            # Process is gone — try to get exit code via wait status
-            # Since we disowned the process, we can't get its exit code from
-            # the shell. Check if the log file's last line indicates success.
-            results.append(JobStatus(
-                job_id=pid,
-                name="",
-                state=JobState.COMPLETED,
-                node=cfg.name,
-                reason="process exited",
-            ))
 
-    return results
+def cancel_jobs(job_ids: list[str], cluster: str = "expanse") -> None:
+    """Cancel jobs: scancel on SLURM clusters; on others, mark each job
+    cancelled and kill it (a job waiting on it is then cancelled too).
+    Cancelling one task of a local array ('<id>_<i>') is not supported:
+    cancel the whole array."""
+    if not job_ids:
+        return
+    cfg = get_cluster(cluster)
+    if cfg.is_hpc:
+        ssh_run(cfg, "scancel " + " ".join(job_ids), check=False)
+    else:
+        from neurolab.jobs.local import cancel_script
+
+        tasks = [j for j in job_ids if "_" in j]
+        if tasks:
+            raise ValueError(f"local arrays are cancelled as a whole; got task ids {tasks}")
+        ssh_run(cfg, "bash -s", stdin=cancel_script(cfg, job_ids), check=False, timeout=30)
 
 
 def wait_for_jobs(
@@ -250,7 +230,7 @@ def wait_for_jobs(
     and PID-based jobs.
 
     Args:
-        job_ids: Job IDs (SLURM IDs or PIDs) to wait for.
+        job_ids: Job ids as returned by Job.submit().
         cluster: Cluster name.
         poll_interval: Seconds between polls.
         timeout: Maximum seconds to wait. None for no limit.

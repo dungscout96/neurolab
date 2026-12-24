@@ -6,8 +6,8 @@ pre-established ControlMaster connections (required for 2FA clusters).
 For SLURM clusters (Expanse, Delta): generates a batch script and
 submits it via `ssh <alias> sbatch` (piped through stdin).
 
-For non-SLURM environments (jamming): runs the command directly
-via `ssh <alias> bash -ls`.
+For non-SLURM environments (jamming, amusing): hands the job to the
+local scheduler (neurolab/jobs/local.py) via `ssh <alias> bash -ls`.
 
 SSH aliases are defined in ~/.ssh/config and referenced by the
 cluster profile's `ssh_alias` field:
@@ -99,10 +99,13 @@ class Job:
     """Directory for stdout/stderr logs (relative to repo_path)."""
 
     array_spec: str = ""
-    """SLURM array specification (e.g. '0-191%4')."""
+    """Array specification in SLURM syntax (e.g. '0-191%4'), on SLURM and
+    local clusters alike. Each task sees NEUROLAB_ARRAY_TASK_ID; task i of
+    job <id> is addressed as '<id>_<i>'."""
 
     dependency: str = ""
-    """SLURM dependency string (e.g. 'afterok:12345')."""
+    """Dependency string (e.g. 'afterok:12345'). Non-SLURM clusters support
+    only afterok, on job ids from the same machine."""
 
     def resolve_cluster(self) -> ClusterConfig:
         """Resolve the cluster configuration."""
@@ -121,8 +124,8 @@ class Job:
             dry_run: If True, return the generated script without submitting.
 
         Returns:
-            SLURM job ID (e.g. '12345678') for SLURM clusters,
-            or stdout from direct execution, or the script content if dry_run.
+            The job id: SLURM's on SLURM clusters, the local scheduler's
+            otherwise; or the script content if dry_run.
         """
         cluster = self.resolve_cluster()
 
@@ -227,6 +230,11 @@ def _build_preamble(job: Job, cluster: ClusterConfig) -> str:
     return "\n".join(lines)
 
 
+_SLURM_IDS = """# Same variables as the local scheduler, so job scripts need not care where they run.
+export NEUROLAB_JOB_ID="${SLURM_ARRAY_JOB_ID:-$SLURM_JOB_ID}"
+if [ -n "${SLURM_ARRAY_TASK_ID:-}" ]; then export NEUROLAB_ARRAY_TASK_ID="$SLURM_ARRAY_TASK_ID"; fi"""
+
+
 def _render_slurm_script(job: Job, cluster: ClusterConfig) -> str:
     """Render a complete SLURM batch script."""
     slurm = cluster.slurm
@@ -267,45 +275,34 @@ def _render_slurm_script(job: Job, cluster: ClusterConfig) -> str:
 
     lines.append("")
     lines.append(preamble)
+    lines.append(_SLURM_IDS)
     lines.append("")
     lines.append(f"mkdir -p {job.log_dir}")
     lines.append("")
     lines.append('echo "=== Job $SLURM_JOB_ID on $(hostname) at $(date) ==="')
     lines.append("")
     lines.append(job.command)
+    # Keep the command's exit status: otherwise the echo below would make
+    # every job exit 0, and a failed command would read COMPLETED.
+    lines.append("rc=$?")
     lines.append("")
-    lines.append('echo "=== Job $SLURM_JOB_ID finished at $(date) ==="')
+    lines.append('echo "=== Job $SLURM_JOB_ID finished at $(date) (exit $rc) ==="')
+    lines.append("exit $rc")
 
     return "\n".join(lines) + "\n"
 
 
 def _render_direct_script(job: Job, cluster: ClusterConfig) -> str:
-    """Render a shell script for direct (non-SLURM) execution.
+    """Render the submission script for a non-SLURM cluster.
 
-    The script is wrapped with nohup so it runs in the background
-    and survives SSH disconnection. Stdout/stderr go to log files
-    under log_dir (relative to repo_path). The script prints the
-    background PID to stdout so the caller can capture it.
+    Piped to ``ssh <target> bash -ls``, it creates the job's state folder,
+    writes the job script and its wrapper there, starts the wrapper detached
+    (it survives the SSH session) and prints the job id. See
+    neurolab/jobs/local.py for what the wrapper records.
     """
-    preamble = _build_preamble(job, cluster)
+    from neurolab.jobs.local import render_submit
 
-    log_out = f"{job.log_dir}/{job.name}.out"
-    log_err = f"{job.log_dir}/{job.name}.err"
-
-    lines = [
-        "set -euo pipefail",
-        preamble,
-        "",
-        f"mkdir -p {job.log_dir}",
-        "",
-        f'echo "=== Job {job.name} on $(hostname) at $(date) ===" | tee {log_out}',
-        "",
-        f"nohup bash -c '{job.command}' >> {log_out} 2> {log_err} &",
-        "BGPID=$!",
-        "disown $BGPID",
-        'echo "$BGPID"',
-    ]
-    return "\n".join(lines) + "\n"
+    return render_submit(job, cluster)
 
 
 # ── Submission ───────────────────────────────────────────────────────
@@ -332,19 +329,17 @@ def _submit_slurm(job: Job, cluster: ClusterConfig, dry_run: bool = False) -> st
 
 
 def _submit_direct(job: Job, cluster: ClusterConfig, dry_run: bool = False) -> str:
-    """Run a job in the background via SSH (no SLURM scheduler).
+    """Submit to the local scheduler of a non-SLURM cluster via SSH.
 
-    The job is launched with nohup and disowned so it survives SSH
-    disconnection. Returns the remote PID (like sbatch returns a job ID).
-    Stdout/stderr are redirected to log files under log_dir.
+    Returns the job id (numeric, never reused), which monitor_jobs,
+    cancel_jobs and get_logs accept, and which other jobs can name in
+    ``dependency="afterok:<id>"``.
     """
     script = _render_direct_script(job, cluster)
 
     if dry_run:
         return script
 
-    # The script backgrounds the job and prints its PID.
-    # This returns quickly — the job keeps running on the remote.
     result = ssh_run(cluster, "bash -ls", stdin=script, check=False)
 
     if result.returncode != 0:
@@ -355,6 +350,5 @@ def _submit_direct(job: Job, cluster: ClusterConfig, dry_run: bool = False) -> s
             f"stderr: {result.stderr}"
         )
 
-    # Last line of stdout is the PID
-    pid = result.stdout.strip().splitlines()[-1]
-    return pid
+    # Last line of stdout is the job id
+    return result.stdout.strip().splitlines()[-1]

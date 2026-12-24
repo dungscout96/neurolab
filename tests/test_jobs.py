@@ -214,7 +214,7 @@ def test_slurm_delta_different_from_expanse():
 
 
 def test_direct_script_render():
-    """Direct script for jamming should have no SLURM directives."""
+    """Direct submission for jamming hands the job to the local scheduler."""
     job = Job(
         name="train_run",
         cluster="jamming",
@@ -228,9 +228,9 @@ def test_direct_script_render():
     assert "set -euo pipefail" in script
     assert "cd ~/projects/OpenEEG-Bench" in script
     assert "git checkout dev" in script
-    assert "nohup" in script
+    assert "setsid nohup" in script
     assert "python scripts/train.py adapter=lora" in script
-    assert "disown" in script
+    assert 'echo "$id"' in script
     assert "#SBATCH" not in script
 
 

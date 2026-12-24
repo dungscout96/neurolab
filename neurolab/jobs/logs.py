@@ -92,15 +92,15 @@ def get_logs(
     Searches for log files matching common naming patterns in the
     specified log directory on the remote cluster.
 
-    For SLURM jobs, looks for: *_{job_id}.out, slurm-{job_id}.out
-    For direct (PID) jobs, looks for: {name}.out, {name}.err
+    Looks for *_{job_id}.out/.err (SLURM and the local scheduler alike),
+    then slurm-{job_id}.out. For array task i of job A, pass "A_i".
 
     Args:
-        job_id: SLURM job ID or PID.
+        job_id: Job id from Job.submit() ('<id>_<i>' for array task i).
         cluster: Cluster name.
         log_dir: Directory containing log files (relative to repo_path or absolute).
         repo_path: If set, log_dir is resolved relative to this path.
-        name: Job name (required for direct/PID-based jobs to find log files).
+        name: Unused; kept so existing calls keep working (logs are found by job id).
 
     Returns:
         LogResult with stdout and stderr content.
@@ -114,10 +114,9 @@ def get_logs(
     else:
         remote_log_dir = log_dir
 
-    if cfg.is_hpc:
-        _fetch_slurm_logs(result, cfg, remote_log_dir, job_id)
-    else:
-        _fetch_direct_logs(result, cfg, remote_log_dir, name or job_id)
+    # SLURM and the local scheduler both name logs {name}_{job_id}.out/.err,
+    # and array task i of job A {name}_A_i (pass job_id="A_i").
+    _fetch_slurm_logs(result, cfg, remote_log_dir, job_id)
 
     return result
 
@@ -150,21 +149,6 @@ def _fetch_slurm_logs(
             setattr(result, f"{attr}_path", slurm_path)
 
 
-def _fetch_direct_logs(
-    result: LogResult,
-    cfg: ClusterConfig,
-    remote_log_dir: str,
-    name: str,
-) -> None:
-    """Fetch direct-style log files ({name}.out/.err)."""
-    for suffix, attr in [(".out", "stdout"), (".err", "stderr")]:
-        remote_path = f"{remote_log_dir}/{name}{suffix}"
-        cat_result = ssh_run(cfg, f"cat {remote_path} 2>/dev/null", check=False)
-        if cat_result.returncode == 0 and cat_result.stdout:
-            setattr(result, attr, cat_result.stdout)
-            setattr(result, f"{attr}_path", remote_path)
-
-
 def tail_logs(
     job_id: str,
     cluster: str = "expanse",
@@ -178,12 +162,12 @@ def tail_logs(
     Convenience wrapper around get_logs() that returns just the tail.
 
     Args:
-        job_id: SLURM job ID or PID.
+        job_id: Job id from Job.submit() ('<id>_<i>' for array task i).
         cluster: Cluster name.
         n_lines: Number of trailing lines to return.
         log_dir: Directory containing log files.
         repo_path: If set, log_dir is resolved relative to this path.
-        name: Job name (for direct/PID-based jobs).
+        name: Unused; kept so existing calls keep working.
 
     Returns:
         Formatted string with the tail of stdout and stderr.

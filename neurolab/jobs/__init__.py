@@ -46,6 +46,7 @@ Usage:
 from neurolab.jobs.config import (
     ClusterConfig,
     ClusterPaths,
+    LocalDefaults,
     SlurmDefaults,
     auto_detect_cluster,
     get_cluster,
@@ -58,7 +59,7 @@ from neurolab.jobs.environment import EnvironmentManager
 from neurolab.jobs.submit import Job, ssh_run
 
 # ── Monitoring ───────────────────────────────────────────────────────
-from neurolab.jobs.monitor import JobStatus, JobState, monitor_jobs, wait_for_jobs
+from neurolab.jobs.monitor import JobStatus, JobState, cancel_jobs, monitor_jobs, wait_for_jobs
 
 # ── Logs ─────────────────────────────────────────────────────────────
 from neurolab.jobs.logs import get_logs, tail_logs, LogEntry, LogResult
@@ -70,6 +71,7 @@ __all__ = [
     # Config
     "ClusterConfig",
     "ClusterPaths",
+    "LocalDefaults",
     "SlurmDefaults",
     "auto_detect_cluster",
     "get_cluster",
@@ -83,6 +85,7 @@ __all__ = [
     "JobStatus",
     "JobState",
     "monitor_jobs",
+    "cancel_jobs",
     "wait_for_jobs",
     # Logs
     "get_logs",

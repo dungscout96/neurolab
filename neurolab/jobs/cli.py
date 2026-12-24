@@ -11,6 +11,10 @@ Usage:
 
     neurolab-status 12345678 --cluster expanse
     neurolab-logs 12345678 --cluster expanse --tail 100
+    neurolab-cancel 12345678 --cluster expanse
+
+Job ids work the same on SLURM clusters and on machines without SLURM
+(neurolab's local scheduler); '<id>_<i>' names task i of an array job.
 """
 
 from __future__ import annotations
@@ -19,14 +23,14 @@ import argparse
 import sys
 
 from neurolab.jobs.submit import Job
-from neurolab.jobs.monitor import monitor_jobs
+from neurolab.jobs.monitor import cancel_jobs, monitor_jobs
 from neurolab.jobs.logs import get_logs, tail_logs
 
 
 def main_submit() -> None:
     """CLI for submitting jobs."""
     parser = argparse.ArgumentParser(
-        description="Submit a job via neurolab (SSH + optional SLURM)",
+        description="Submit a job via neurolab (SSH; SLURM or the local scheduler)",
         prog="neurolab-submit",
     )
     parser.add_argument("--name", required=True, help="Job name")
@@ -35,8 +39,10 @@ def main_submit() -> None:
     parser.add_argument("--command", required=True, help="Entry point command to run")
     parser.add_argument("--venv", default="", help="Path to conda/venv on the remote system")
     parser.add_argument("--branch", default="main", help="Git branch to checkout (default: main)")
-    parser.add_argument("--time", default=None, help="Time limit for SLURM (HH:MM:SS)")
-    parser.add_argument("--gpus", type=int, default=1, help="Number of GPUs (SLURM)")
+    parser.add_argument("--time", default=None, help="Time limit (HH:MM:SS)")
+    parser.add_argument("--gpus", type=int, default=1, help="Number of GPUs (SLURM only)")
+    parser.add_argument("--after", default="", help="Start after these job ids complete (afterok:ID[:ID...])")
+    parser.add_argument("--array", default="", help="Array spec, e.g. 0-9%%2 (task id in $NEUROLAB_ARRAY_TASK_ID)")
     parser.add_argument("--env", nargs="*", default=[], help="Extra env vars as KEY=VALUE pairs")
     parser.add_argument("--dry-run", action="store_true", help="Print script without submitting")
 
@@ -59,6 +65,8 @@ def main_submit() -> None:
         time_limit=args.time,
         gpus=args.gpus,
         env_vars=env_vars,
+        dependency=args.after,
+        array_spec=args.array,
     )
 
     result = job.submit(dry_run=args.dry_run)
@@ -70,12 +78,12 @@ def main_submit() -> None:
 
 
 def main_status() -> None:
-    """CLI for checking SLURM job status."""
+    """CLI for checking job status."""
     parser = argparse.ArgumentParser(
-        description="Check SLURM job status via SSH",
+        description="Check job status via SSH (SLURM or the local scheduler)",
         prog="neurolab-status",
     )
-    parser.add_argument("job_ids", nargs="+", help="SLURM job IDs")
+    parser.add_argument("job_ids", nargs="+", help="Job ids ('<id>_<i>' for array task i)")
     parser.add_argument("--cluster", default="expanse", help="Cluster name")
 
     args = parser.parse_args()
@@ -92,16 +100,18 @@ def main_status() -> None:
             parts.append(s.elapsed)
         if s.node:
             parts.append(s.node)
+        if s.reason:
+            parts.append(s.reason)
         print(" | ".join(parts))
 
 
 def main_logs() -> None:
-    """CLI for retrieving SLURM job logs."""
+    """CLI for retrieving job logs."""
     parser = argparse.ArgumentParser(
-        description="Retrieve SLURM job logs via SSH",
+        description="Retrieve job logs via SSH (SLURM or the local scheduler)",
         prog="neurolab-logs",
     )
-    parser.add_argument("job_id", help="SLURM job ID")
+    parser.add_argument("job_id", help="Job id ('<id>_<i>' for array task i)")
     parser.add_argument("--cluster", default="expanse", help="Cluster name")
     parser.add_argument("--log-dir", default="logs", help="Log directory")
     parser.add_argument("--repo", default="", help="Repo path (log-dir resolved relative to this)")
@@ -135,3 +145,18 @@ def main_logs() -> None:
                 print(result.stderr)
             if not result.stdout and not result.stderr:
                 print(f"No log files found for job {args.job_id}")
+
+
+def main_cancel() -> None:
+    """CLI for cancelling jobs."""
+    parser = argparse.ArgumentParser(
+        description="Cancel jobs via SSH (scancel, or the local scheduler)",
+        prog="neurolab-cancel",
+    )
+    parser.add_argument("job_ids", nargs="+", help="Job ids")
+    parser.add_argument("--cluster", default="expanse", help="Cluster name")
+
+    args = parser.parse_args()
+    cancel_jobs(args.job_ids, cluster=args.cluster)
+    for s in monitor_jobs(args.job_ids, cluster=args.cluster):
+        print(f"{s.job_id} | {s.state.value}")
