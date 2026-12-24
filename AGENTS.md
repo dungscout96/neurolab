@@ -2,7 +2,7 @@
 
 neurolab submits and tracks experiment jobs on the lab's machines over SSH. SLURM clusters (Expanse, Delta) go through sbatch and sacct. Workstations without SLURM (jamming, amusing) go through neurolab's local scheduler. Both give the same job ids, states, logs, dependencies and arrays.
 
-Read [docs/job-submission-guide.md](docs/job-submission-guide.md) before using or changing the job interface. For projects that use neurolab, [skills/neurolab/SKILL.md](skills/neurolab/SKILL.md) is the short version. Install it with `ln -s "$PWD/skills/neurolab" ~/.claude/skills/neurolab`.
+The documentation is the skill in [skills/neurolab/](skills/neurolab/). [SKILL.md](skills/neurolab/SKILL.md) covers everyday use, and `references/` holds the detail. There is no separate docs folder. Install it for projects that use neurolab with `ln -s "$PWD/skills/neurolab" ~/.claude/skills/neurolab`.
 
 ## Rules for projects that use neurolab
 
@@ -17,6 +17,10 @@ Read [docs/job-submission-guide.md](docs/job-submission-guide.md) before using o
 ## Rules for changing neurolab
 
 - **Run `pytest tests/` before committing.** Tests must not need SSH.
-- **Behaviour must stay the same on SLURM and the local scheduler.** A feature that exists only in one mode needs a stated reason in the guide's "One interface for both modes" section.
-- **Update the docs with each change.** A new CLI command or public name in `neurolab.jobs.__all__` goes in the guide, `README.md` and `skills/neurolab/SKILL.md`. `tests/test_docs.py` checks this.
+- **Behaviour must stay the same on SLURM and the local scheduler.** A feature that exists only in one mode needs a stated reason in the "One interface for both modes" table in `skills/neurolab/references/jobs.md`.
+- **Update the docs with each change.**
+  - Everyday use goes in `skills/neurolab/SKILL.md`, detail in its `references/`. Say each fact in one place and link to it.
+  - A new CLI command goes in `SKILL.md` and `README.md`.
+  - A new public name in `neurolab.jobs.__all__` goes in `SKILL.md`.
+  - `tests/test_docs.py` checks the last two.
 - **Keep secrets out of the repo.** Keep account names in profiles. Never put tokens or passwords in the repo.

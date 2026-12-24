@@ -14,7 +14,9 @@ neurolab pipes job scripts over SSH and returns a job id. There are two backends
 - **SLURM** (expanse, delta): sbatch, squeue and sacct.
 - **Local scheduler** (jamming, amusing): neurolab's own scheduler on the workstation. Jobs survive the SSH session, wait for their dependencies, queue for a limited number of slots and enforce time limits.
 
-The interface is the same for both. The full guide is `docs/job-submission-guide.md` in the neurolab repo (https://github.com/dungscout96/neurolab).
+The interface is the same for both. This file covers everyday use. Read a reference file only when you need its detail:
+- [references/clusters.md](references/clusters.md): SSH setup, cluster profiles (built-in, custom, auto-detection), how env vars are merged, venv activation.
+- [references/jobs.md](references/jobs.md): every `Job` field, the scripts and state folders behind SLURM and the local scheduler, the "one interface for both modes" table, branch checkout, sweeps, and monitoring and log details.
 
 ## Before you start
 
@@ -32,7 +34,7 @@ t.name, t.source          # "amusing", "/…/project/.neurolab-target"
 
 Precedence, highest first:
 1. `$NEUROLAB_TARGET`, for one command.
-2. The nearest `.neurolab-target` at or above `scope`. It is written by `neurolab-target NAME [--scope DIR]` and removed by `neurolab-target --default`.
+2. The nearest `.neurolab-target` at or above `scope`. It is written by `neurolab-target NAME [--scope DIR]` or `set_target_cluster(name, scope=DIR, choices=...)`, and removed by `neurolab-target --default` or `set_target_cluster(None, scope=DIR)`.
 3. `default`.
 
 An unknown name raises `ValueError`, and so does having no choice at all. `.neurolab-target` is a per-machine choice, so gitignore it. A loop that calls `target_cluster()` on each tick follows a switch while it runs.
@@ -114,7 +116,7 @@ neurolab-cancel ID... --cluster C
 
 ## Adding a machine
 
-Add `neurolab/jobs/profiles/<name>.yaml` (see `amusing.yaml` and `delta.yaml`), or call `register_cluster_profile(path)` for a profile kept in the project.
+See "Custom Profiles" in [references/clusters.md](references/clusters.md). In short: add `neurolab/jobs/profiles/<name>.yaml` (see `amusing.yaml` and `delta.yaml`), or call `register_cluster_profile(path)` for a profile kept in the project.
 - Set `scheduler: slurm` with a `slurm:` block, or `scheduler: local` with `local: {state_dir, max_concurrent}`.
 - Also give `ssh_alias`, `paths`, `env_vars` and `hostname_patterns`.
 - Unknown keys under `local:` raise an error.

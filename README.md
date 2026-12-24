@@ -36,7 +36,10 @@ pip install -e ".[dev]"                                             # working on
 
 ## Documentation
 
-- [docs/job-submission-guide.md](docs/job-submission-guide.md): the full guide. It covers SSH setup, cluster profiles, choosing the target cluster, `Job` fields, the local scheduler, sweeps, monitoring and logs.
-- [AGENTS.md](AGENTS.md): rules for coding agents using or changing neurolab.
-- [skills/neurolab/SKILL.md](skills/neurolab/SKILL.md): a Claude Code skill for projects that use neurolab.
+Everything is in [skills/neurolab/](skills/neurolab/), written to be read by people and by coding agents alike:
+- [SKILL.md](skills/neurolab/SKILL.md): everyday use (choosing the cluster, submitting, chaining, monitoring, cancelling, logs, CLI, debugging);
+- [references/clusters.md](skills/neurolab/references/clusters.md): SSH, cluster profiles, environments;
+- [references/jobs.md](skills/neurolab/references/jobs.md): `Job` fields, what each scheduler does, sweeps, monitoring and log details.
+
+Install it as an agent skill with `ln -s "$PWD/skills/neurolab" ~/.claude/skills/neurolab`. [AGENTS.md](AGENTS.md) has the rules for agents working in this repo.
 - Cluster profiles: [neurolab/jobs/profiles/](neurolab/jobs/profiles/).
