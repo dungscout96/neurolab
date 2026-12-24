@@ -55,6 +55,9 @@ from neurolab.jobs.config import (
 )
 from neurolab.jobs.environment import EnvironmentManager
 
+# ── Target cluster (where jobs go) ───────────────────────────────────
+from neurolab.jobs.target import Target, set_target_cluster, target_cluster
+
 # ── Job submission ───────────────────────────────────────────────────
 from neurolab.jobs.submit import Job, ssh_run
 
@@ -78,6 +81,10 @@ __all__ = [
     "list_clusters",
     "register_cluster_profile",
     "EnvironmentManager",
+    # Target
+    "Target",
+    "target_cluster",
+    "set_target_cluster",
     # Jobs
     "Job",
     "ssh_run",

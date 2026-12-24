@@ -160,3 +160,32 @@ def main_cancel() -> None:
     cancel_jobs(args.job_ids, cluster=args.cluster)
     for s in monitor_jobs(args.job_ids, cluster=args.cluster):
         print(f"{s.job_id} | {s.state.value}")
+
+
+def main_target() -> None:
+    """CLI for choosing the cluster jobs go to (see neurolab.jobs.target)."""
+    from neurolab.jobs.target import TARGET_ENV, set_target_cluster, target_cluster
+
+    parser = argparse.ArgumentParser(
+        description="Show or set the cluster jobs from this folder go to. "
+                    f"${TARGET_ENV} overrides it for one command.",
+        prog="neurolab-target",
+    )
+    parser.add_argument("name", nargs="?", help="Cluster to target (a neurolab profile)")
+    parser.add_argument("--default", action="store_true",
+                        help="Remove the choice, back to the project's default")
+    parser.add_argument("--scope", default=".", help="Project folder (default: current)")
+    args = parser.parse_args()
+
+    if args.name and args.default:
+        parser.error("give a name or --default, not both")
+    if args.name or args.default:
+        try:
+            f = set_target_cluster(None if args.default else args.name, scope=args.scope)
+        except ValueError as e:
+            parser.error(str(e))
+        print(f"{'removed' if args.default else 'wrote'} {f}")
+    try:
+        print(f"target: {target_cluster(scope=args.scope)}")
+    except ValueError:
+        print("target: none here (the project's default applies)")

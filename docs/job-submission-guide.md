@@ -148,6 +148,37 @@ env_vars:
   MY_VAR: value
 ```
 
+## Choosing Where Jobs Go
+
+A project names a default target cluster. You can override it without editing any project file, the same way in every project:
+
+```bash
+NEUROLAB_TARGET=amusing python run.py   # this command only
+neurolab-target amusing                 # this folder (and below) until changed
+neurolab-target delta                   # e.g. back to full-scale runs on Delta
+neurolab-target --default               # remove the choice: the project's default applies
+neurolab-target                         # show the target and where it comes from
+```
+
+In code, resolve the target each time you submit, so a long-running loop follows a change made from another terminal:
+
+```python
+from neurolab.jobs import Job, target_cluster
+
+target = target_cluster(default="delta", choices=["delta", "amusing"], scope=project_dir)
+print(target)                           # amusing (from /path/to/project/.neurolab-target)
+Job(name="train", cluster=target.name, ...).submit()
+```
+
+Precedence, highest first:
+1. `$NEUROLAB_TARGET`.
+2. The nearest `.neurolab-target` file at or above `scope`. A file at a repository root covers every project in it; one in a project folder overrides it.
+3. `default`.
+
+`choices` limits the names a project accepts; without it, any registered profile is allowed. `neurolab-target` and `set_target_cluster()` write only that one file, so they are safe while a job loop runs. Keep `.neurolab-target` out of git: it is a per-machine choice.
+
+This is about where jobs *go*. Which machine the code runs *on* is `auto_detect_cluster()`, overridden by `$NEUROLAB_CLUSTER`.
+
 ## Submitting Jobs
 
 ### The Job Dataclass
