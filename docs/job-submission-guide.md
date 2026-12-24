@@ -1,6 +1,6 @@
-# neurolab-jobs: Job Submission Guide
+# neurolab: Job Submission Guide
 
-This guide covers how to submit, monitor, and manage experiments across local development machines and HPC clusters using `neurolab-jobs`.
+This guide covers how to submit, monitor, and manage experiments across local development machines and HPC clusters using `neurolab.jobs`.
 
 ## Installation
 
@@ -11,7 +11,7 @@ pip install -e ".[dev]"
 
 ## Architecture Overview
 
-`neurolab-jobs` uses an SSH-first design. Every remote operation — submitting jobs, checking status, fetching logs — goes through SSH. For 2FA-protected HPC clusters, this relies on SSH ControlMaster connections that you authenticate once and reuse for hours. For clusters without 2FA (like a personal dev machine), it connects directly via IP.
+`neurolab.jobs` uses an SSH-first design. Every remote operation — submitting jobs, checking status, fetching logs — goes through SSH. For 2FA-protected HPC clusters, this relies on SSH ControlMaster connections that you authenticate once and reuse for hours. For clusters without 2FA (like a personal dev machine), it connects directly via IP.
 
 The flow when you call `job.submit()`:
 
@@ -21,7 +21,7 @@ The flow when you call `job.submit()`:
 4. Pipe the script to `ssh <target> sbatch` (SLURM) or `ssh <target> bash -ls` (direct)
 5. Parse and return the job ID (from SLURM, or from neurolab's local scheduler)
 
-No files are copied to the remote system. Scripts are piped through stdin. Both SLURM and direct submission return immediately — SLURM queues the job, while direct submission backgrounds it with `nohup`.
+No files are copied to the remote system. Scripts are piped through stdin. Both return immediately. SLURM queues the job, and on clusters without SLURM the job goes to neurolab's local scheduler (see "What Happens on the Cluster" below).
 
 ## SSH Setup
 
@@ -50,7 +50,7 @@ Create the socket directory and authenticate once:
 ```bash
 mkdir -p ~/.ssh/sockets
 ssh expanse   # authenticate once with 2FA
-# Now all neurolab-jobs commands reuse this connection
+# Now all neurolab commands reuse this connection
 ```
 
 The cluster profile's `ssh_alias` field maps to the `Host` entry name (e.g. `ssh_alias: expanse`).
@@ -88,11 +88,11 @@ Each cluster has a YAML profile defining its paths, SLURM defaults, modules, and
 ```python
 from neurolab.jobs import list_clusters, get_cluster
 
-print(list_clusters())  # ['delta', 'expanse', 'jamming', 'local']
+print(list_clusters())  # ['amusing', 'delta', 'expanse', 'jamming', 'local']
 
 expanse = get_cluster("expanse")
 print(expanse.slurm.partition)   # "gpu-shared"
-print(expanse.slurm.account)     # "csd403"
+print(expanse.slurm.account)     # "ddp483"
 print(expanse.ssh_target)        # "expanse" (alias)
 print(expanse.modules)           # ["gpu", "cuda12.2/toolkit/12.2.2"]
 
@@ -577,24 +577,37 @@ print(result.stdout)
 result = ssh_run("jamming", "nvidia-smi")
 print(result.stdout)
 
-# Check if a backgrounded job is still running
-result = ssh_run("jamming", "ps -p 48231 -o pid,stat,etime,comm")
-print(result.stdout)
+# Job state: use monitor_jobs (works on SLURM and local clusters), not ps
+from neurolab.jobs import monitor_jobs
+print(monitor_jobs(["1798127237940153"], cluster="jamming")[0].state)
 ```
 
 ## CLI Tools
 
-Three command-line entry points are installed:
+Five command-line entry points are installed. They work the same on SLURM and local clusters. Always pass `--cluster`: status, logs and cancel default to `expanse`.
 
 ```bash
-# Submit a job (reads from a YAML job spec)
-neurolab-submit --config job.yaml --cluster expanse
+# Where this project's jobs go (see "Choosing Where Jobs Go")
+neurolab-target                      # show
+neurolab-target amusing              # set (writes ./.neurolab-target)
+neurolab-target --default            # clear
 
-# Check job status
+# Submit a job
+neurolab-submit --name train --cluster expanse --repo /expanse/projects/nemar/dtyoung/OpenEEG-Bench \
+    --command "python scripts/train.py" --time 04:00:00 --env WANDB_MODE=offline
+neurolab-submit ... --after afterok:12345678     # start after another job succeeds
+neurolab-submit ... --array 0-9%2                # array job; task id in $NEUROLAB_ARRAY_TASK_ID
+neurolab-submit ... --dry-run                    # print the script only
+
+# Check job status (array task i of job ID is ID_i)
 neurolab-status 12345678 --cluster expanse
 
-# Tail job logs
-neurolab-logs 12345678 --cluster expanse --tail 100
+# Read logs
+neurolab-logs 12345678 --cluster expanse --repo /expanse/projects/nemar/dtyoung/OpenEEG-Bench --tail 100
+neurolab-logs 12345678 --cluster expanse --repo ... --errors
+
+# Cancel jobs
+neurolab-cancel 12345678 12345679 --cluster expanse
 ```
 
 ## Complete Example: Training on Expanse
@@ -698,5 +711,5 @@ for cluster in ["expanse", "jamming"]:
     print(f"\n=== {cluster} ===")
     print(script)
     # Expanse: SLURM batch script piped to ssh expanse sbatch
-    # Jamming: nohup background script piped to ssh 100.113.196.11 bash -ls
+    # Jamming: script piped to ssh 100.113.196.11 bash -ls, which hands it to the local scheduler
 ```
