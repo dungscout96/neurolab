@@ -32,3 +32,11 @@ env_vars:
   WANDB_MODE: online
   HF_HOME: /mnt/win2/dtyoung/.cache/huggingface
   MNE_DATA: /mnt/win2/dtyoung/mne_data
+  # amusing's memory is fragmented (most THP compaction attempts fail), so large
+  # numpy allocations stall in the kernel: EEG preprocessing ran ~50 s/recording
+  # without these, 16-30 s with them. They change only how memory is mapped and
+  # returned, never results.
+  NUMPY_MADVISE_HUGEPAGE: "0"
+  MALLOC_MMAP_THRESHOLD_: "4294967296"  # keep large buffers on the heap
+  MALLOC_TRIM_THRESHOLD_: "4294967296"  # don't hand freed memory back each time
+  MALLOC_TOP_PAD_: "1073741824"
