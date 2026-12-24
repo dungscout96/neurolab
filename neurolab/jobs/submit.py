@@ -99,7 +99,9 @@ class Job:
     """Directory for stdout/stderr logs (relative to repo_path)."""
 
     array_spec: str = ""
-    """SLURM array specification (e.g. '0-191%4')."""
+    """Array specification in SLURM syntax (e.g. '0-191%4'), on SLURM and
+    local clusters alike. Each task sees NEUROLAB_ARRAY_TASK_ID; task i of
+    job <id> is addressed as '<id>_<i>'."""
 
     dependency: str = ""
     """Dependency string (e.g. 'afterok:12345'). Non-SLURM clusters support
@@ -228,6 +230,11 @@ def _build_preamble(job: Job, cluster: ClusterConfig) -> str:
     return "\n".join(lines)
 
 
+_SLURM_IDS = """# Same variables as the local scheduler, so job scripts need not care where they run.
+export NEUROLAB_JOB_ID="${SLURM_ARRAY_JOB_ID:-$SLURM_JOB_ID}"
+if [ -n "${SLURM_ARRAY_TASK_ID:-}" ]; then export NEUROLAB_ARRAY_TASK_ID="$SLURM_ARRAY_TASK_ID"; fi"""
+
+
 def _render_slurm_script(job: Job, cluster: ClusterConfig) -> str:
     """Render a complete SLURM batch script."""
     slurm = cluster.slurm
@@ -268,14 +275,19 @@ def _render_slurm_script(job: Job, cluster: ClusterConfig) -> str:
 
     lines.append("")
     lines.append(preamble)
+    lines.append(_SLURM_IDS)
     lines.append("")
     lines.append(f"mkdir -p {job.log_dir}")
     lines.append("")
     lines.append('echo "=== Job $SLURM_JOB_ID on $(hostname) at $(date) ==="')
     lines.append("")
     lines.append(job.command)
+    # Keep the command's exit status: otherwise the echo below would make
+    # every job exit 0, and a failed command would read COMPLETED.
+    lines.append("rc=$?")
     lines.append("")
-    lines.append('echo "=== Job $SLURM_JOB_ID finished at $(date) ==="')
+    lines.append('echo "=== Job $SLURM_JOB_ID finished at $(date) (exit $rc) ==="')
+    lines.append("exit $rc")
 
     return "\n".join(lines) + "\n"
 

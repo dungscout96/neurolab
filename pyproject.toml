@@ -28,6 +28,7 @@ dev = [
 neurolab-submit = "neurolab.jobs.cli:main_submit"
 neurolab-status = "neurolab.jobs.cli:main_status"
 neurolab-logs = "neurolab.jobs.cli:main_logs"
+neurolab-cancel = "neurolab.jobs.cli:main_cancel"
 
 # ── Developer workflow ──────────────────────────────────────────────
 # Install in editable mode:

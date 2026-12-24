@@ -14,11 +14,19 @@ folder ``<state_dir>/<id>/`` on that machine:
     exit_code   job.sh's exit status
     time_limit  the limit in seconds, when one was set
     cancelled   present if the job was cancelled; holds the reason
+    ntasks      array jobs only: number of tasks
+    tasks/<i>/  array jobs only: started, ended, exit_code of task i
 
 This gives what SLURM gives and a bare ``nohup`` does not: an exit code after
 the process is gone, ids that are never reused, ``afterok`` dependencies, a
-per-machine limit on concurrent jobs, time limits, and cancel. Logs go to
-``<log_dir>/<name>_<id>.out`` and ``.err``, as with SLURM.
+per-machine limit on concurrent jobs, time limits, array jobs and cancel.
+
+The interface matches SLURM's: logs go to ``<log_dir>/<name>_<id>.out`` and
+``.err`` (array task i: ``<name>_<id>_<i>``); array task i is addressed as
+``<id>_<i>``; the job sees ``NEUROLAB_JOB_ID`` and, in an array,
+``NEUROLAB_ARRAY_TASK_ID`` (SLURM jobs get the same two variables). An array
+job is COMPLETED when every task exits 0 and FAILED otherwise; each task
+also takes one of the machine's ``max_concurrent`` slots.
 
 Everything runs over the cluster's ssh target, like the SLURM path.
 """
@@ -85,6 +93,23 @@ def parse_dependency(dependency: str) -> list[str]:
     return ids
 
 
+def parse_array_spec(spec: str) -> tuple[list[int], int | None]:
+    """SLURM --array syntax -> (task indices, max running or None):
+    '0-23%4', '1,3,5-7', '0-10:2'."""
+    body, _, limit = spec.partition("%")
+    idx: list[int] = []
+    for part in body.split(","):
+        rng, _, step = part.partition(":")
+        if "-" in rng:
+            a, b = (int(x) for x in rng.split("-", 1))
+            idx.extend(range(a, b + 1, int(step or 1)))
+        else:
+            idx.append(int(rng))
+    if not idx:
+        raise ValueError(f"empty array spec {spec!r}")
+    return sorted(set(idx)), (int(limit) if limit else None)
+
+
 def state_root(cluster: ClusterConfig) -> str:
     """The state folder as a shell word: a leading ~ becomes $HOME, so it
     expands inside double quotes."""
@@ -112,14 +137,16 @@ def render_job_script(job, cluster: ClusterConfig) -> str:
         'echo "=== Job $NEUROLAB_JOB_ID on $(hostname) at $(date) ==="',
         "",
         job.command,
+        "rc=$?  # the job's exit status, not the echo's",
         "",
-        'echo "=== Job $NEUROLAB_JOB_ID finished at $(date) ==="',
+        'echo "=== Job $NEUROLAB_JOB_ID finished at $(date) (exit $rc) ==="',
+        "exit $rc",
     ]) + "\n"
 
 
 def render_wrapper(job, cluster: ClusterConfig) -> str:
-    """run.sh: wait for dependencies and a free slot, then run job.sh and
-    record its exit status."""
+    """run.sh: wait for dependencies, then run job.sh (once, or once per array
+    task) in a free slot, and record the exit status."""
     deps = parse_dependency(job.dependency)
     limit = time_limit_seconds(job.time_limit or cluster.local.time_limit)
     max_jobs = int(cluster.local.max_concurrent)
@@ -138,6 +165,27 @@ def render_wrapper(job, cluster: ClusterConfig) -> str:
         'export NEUROLAB_JOB_ID="$(basename "$J")"',
         'echo $$ > "$J/pid"',
         'cancel_with() { echo "$1" > "$J/cancelled"; date +%s > "$J/ended"; exit 0; }',
+        # One flock per machine slot, held on fd 9 by the process running a
+        # task, so a slot frees itself even if the task is killed.
+        "take_slot() {",
+    ]
+    if max_jobs > 0:
+        lines += [
+            '  mkdir -p "$ROOT/.slots"',
+            "  while :; do",
+            f"    for s in $(seq 0 {max_jobs - 1}); do",
+            '      exec 9>"$ROOT/.slots/$s.lock"',
+            "      flock -n 9 && return 0",
+            "      exec 9>&-",
+            "    done",
+            f"    sleep {poll}",
+            "  done",
+        ]
+    else:
+        lines.append("  true")
+    lines += [
+        "}",
+        "free_slot() { exec 9>&- 2>/dev/null || true; }",
     ]
     if limit:
         lines.append(f'echo {limit} > "$J/time_limit"')
@@ -155,28 +203,47 @@ def render_wrapper(job, cluster: ClusterConfig) -> str:
             '  [ "$(cat "$ROOT/$dep/exit_code")" = 0 ] || cancel_with DependencyNeverSatisfied',
             "done",
         ]
-    if max_jobs > 0:
-        # One flock per slot. The wrapper holds fd 9 until it exits, so the
-        # slot frees itself even if the job is killed.
+
+    if not job.array_spec:
         lines += [
             'echo Resources > "$J/reason"',
-            'mkdir -p "$ROOT/.slots"',
-            "got=",
-            'while [ -z "$got" ]; do',
-            f"  for i in $(seq 0 {max_jobs - 1}); do",
-            '    exec 9>"$ROOT/.slots/$i.lock"',
-            "    if flock -n 9; then got=$i; break; fi",
-            "    exec 9>&-",
-            "  done",
-            f'  [ -n "$got" ] || sleep {poll}',
-            "done",
+            "take_slot",
+            'rm -f "$J/reason"',
+            f'mkdir -p "$(dirname "{log}")"',
+            'date +%s > "$J/started"',
+            f'{run} >> "{log}.out" 2>> "{log}.err"',
+            "rc=$?",
+            'date +%s > "$J/ended"',
+            'echo $rc > "$J/exit_code"',
         ]
+        return "\n".join(lines) + "\n"
+
+    tasks, run_limit = parse_array_spec(job.array_spec)
+    workers = min(run_limit or len(tasks), len(tasks))
     lines += [
-        'rm -f "$J/reason"',
+        f'echo {len(tasks)} > "$J/ntasks"',
+        'mkdir -p "$J/tasks"',
         f'mkdir -p "$(dirname "{log}")"',
+        'rm -f "$J/reason"',
         'date +%s > "$J/started"',
-        f'{run} >> "{log}.out" 2>> "{log}.err"',
-        "rc=$?",
+        # Each worker claims the next unclaimed task (mkdir is atomic), so at
+        # most `workers` tasks run at once, as with SLURM's --array=...%N.
+        "worker() {",
+        f"  for i in {' '.join(map(str, tasks))}; do",
+        '    T="$J/tasks/$i"',
+        '    mkdir "$T" 2>/dev/null || continue',
+        "    take_slot",
+        "    export NEUROLAB_ARRAY_TASK_ID=$i",
+        '    date +%s > "$T/started"',
+        f'    {run} >> "{log}_$i.out" 2>> "{log}_$i.err"',
+        '    rc=$?; date +%s > "$T/ended"; echo $rc > "$T/exit_code"',
+        "    free_slot",
+        "  done",
+        "}",
+        f"for w in $(seq 1 {workers}); do worker & done",
+        "wait",
+        "rc=0",
+        'for f in "$J"/tasks/*/exit_code; do [ "$(cat "$f")" = 0 ] || rc=1; done',
         'date +%s > "$J/ended"',
         'echo $rc > "$J/exit_code"',
     ]
@@ -186,9 +253,9 @@ def render_wrapper(job, cluster: ClusterConfig) -> str:
 def render_submit(job, cluster: ClusterConfig) -> str:
     """The script piped to `ssh <target> bash -ls`: allocate an id, write
     job.sh and run.sh, start the wrapper detached, print the id."""
-    if job.array_spec:
-        raise ValueError("array jobs need SLURM; submit one job per element instead")
     parse_dependency(job.dependency)  # fail before touching the remote
+    if job.array_spec:
+        parse_array_spec(job.array_spec)
     eof = f"NEUROLAB_EOF_{secrets.token_hex(6)}"
     root = state_root(cluster)
     return "\n".join([
@@ -211,19 +278,29 @@ def render_submit(job, cluster: ClusterConfig) -> str:
 
 def status_script(cluster: ClusterConfig, job_ids: list[str]) -> str:
     """One line per id: id|known|name|submitted|started|ended|exit_code|
-    reason|cancelled|time_limit|alive|now. known=0 means no state folder
-    (e.g. a PID from an older neurolab)."""
+    reason|cancelled|time_limit|alive|now|ntasks|done|failed|running.
+    An id <job>_<i> reports array task i; known=0 means no such job."""
     root = state_root(cluster)
     ids = " ".join(shlex.quote(i) for i in job_ids)
     return "\n".join([
         f'ROOT="{root}"',
         'r() { [ -f "$1" ] && tr -d "\\n|" < "$1"; true; }',
         f"for id in {ids}; do",
-        '  J="$ROOT/$id"',
+        '  J="$ROOT/${id%%_*}"; T="$J"',
+        '  case "$id" in *_*) T="$J/tasks/${id#*_}";; esac',
         '  if [ ! -d "$J" ]; then echo "$id|0"; continue; fi',
         '  alive=0; p=$(r "$J/pid"); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && alive=1',
-        '  echo "$id|1|$(r "$J/name")|$(r "$J/submitted")|$(r "$J/started")|$(r "$J/ended")|'
-        '$(r "$J/exit_code")|$(r "$J/reason")|$(r "$J/cancelled")|$(r "$J/time_limit")|$alive|$(date +%s)"',
+        '  nd=0; nf=0; nr=0',
+        '  if [ "$T" = "$J" ] && [ -d "$J/tasks" ]; then',
+        '    for t in "$J"/tasks/*/; do',
+        '      if [ -f "$t/exit_code" ]; then nd=$((nd+1)); [ "$(cat "$t/exit_code")" = 0 ] || nf=$((nf+1));',
+        '      elif [ -f "$t/started" ]; then nr=$((nr+1)); fi',
+        "    done",
+        "  fi",
+        '  [ "$T" = "$J" ] && rs=$(r "$J/reason") || rs=""',
+        '  echo "$id|1|$(r "$J/name")|$(r "$J/submitted")|$(r "$T/started")|$(r "$T/ended")|'
+        '$(r "$T/exit_code")|$rs|$(r "$J/cancelled")|$(r "$J/time_limit")|$alive|$(date +%s)|'
+        '$(r "$J/ntasks")|$nd|$nf|$nr"',
         "done",
     ]) + "\n"
 
@@ -236,7 +313,7 @@ def parse_status_line(line: str, node: str = ""):
     if len(f) < 2 or f[1] != "1":
         return None
     (jid, _, name, submitted, started, ended, exit_code, reason, cancelled,
-     limit, alive, now) = (f + [""] * 12)[:12]
+     limit, alive, now, ntasks, n_done, n_failed, n_running) = (f + [""] * 16)[:16]
     now_s = int(now) if now else int(time.time())
     end_s = int(ended) if ended else now_s
     elapsed = format_elapsed(end_s - int(started)) if started else ""
@@ -250,6 +327,9 @@ def parse_status_line(line: str, node: str = ""):
                  else JobState.FAILED)
     elif alive == "1":
         state = JobState.RUNNING if started else JobState.PENDING
+        if ntasks and started and "_" not in jid:
+            reason = (f"tasks: {n_done or 0}/{ntasks} done, {n_running or 0} running, "
+                      f"{n_failed or 0} failed")
     elif not started and not ended and submitted and now_s - int(submitted) < 30:
         # Just submitted: the wrapper may not have written its pid yet.
         state, reason = JobState.PENDING, reason or "Starting"

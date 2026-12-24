@@ -289,7 +289,24 @@ local:
   poll_seconds: 10         # how often waiting jobs re-check
 ```
 
-Array jobs (`array_spec`) are SLURM-only. Ids from older neurolab versions, which returned bare PIDs, are still monitored by PID.
+### One interface for both modes
+
+Code written against neurolab does not need to know whether a cluster has SLURM:
+
+| | SLURM | Local scheduler |
+|---|---|---|
+| `Job.submit()` returns | job id | job id (numeric, never reused) |
+| Job sees | `NEUROLAB_JOB_ID` (plus SLURM's own variables) | `NEUROLAB_JOB_ID` |
+| Array task sees | `NEUROLAB_ARRAY_TASK_ID` | `NEUROLAB_ARRAY_TASK_ID` |
+| Array task i is | `<id>_<i>` | `<id>_<i>` |
+| Logs | `<name>_<id>.out`, array task `<name>_<id>_<i>.out` | same |
+| Exit status | the command's (not the final echo's) | same |
+| Status, cancel, logs | `monitor_jobs`, `cancel_jobs`, `get_logs`; `neurolab-status`, `neurolab-cancel`, `neurolab-logs` | same |
+| `SweepConfig.submit()` | one SLURM array job | one local array job |
+
+What the local scheduler does not do: dependency types other than `afterok`; cancelling a single task of an array (cancel the whole array); and GPU, CPU or memory requests, which it ignores because nothing would enforce them. Each job or array task takes one of the machine's `local.max_concurrent` slots. The local scheduler does not set `SLURM_*` variables, because libraries such as PyTorch Lightning read them to decide they run under SLURM.
+
+Ids are job ids only: a bare PID, as older neurolab versions returned, reports `UNKNOWN`.
 
 ## Environment Variables
 
@@ -395,7 +412,7 @@ script = sweep.generate_script()               # preview
 sweep_id = sweep.submit(dry_run=True)          # or submit()
 ```
 
-The generated script uses a `SLURM_ARRAY_TASK_ID`-indexed `EXPERIMENTS` array:
+The generated script uses a `NEUROLAB_ARRAY_TASK_ID`-indexed `EXPERIMENTS` array. On a SLURM cluster it is an array batch script; on a machine without SLURM the same body runs as a local array job, with the sweep's `max_concurrent` as its limit. Either way `submit()` returns one id, and task i is `<id>_<i>`:
 
 ```bash
 #SBATCH --array=0-5%4
@@ -409,7 +426,7 @@ EXPERIMENTS=(
     "dora,eegpt"
 )
 
-IFS=',' read -r ADAPTER MODEL <<< "${EXPERIMENTS[$SLURM_ARRAY_TASK_ID]}"
+IFS=',' read -r ADAPTER MODEL <<< "${EXPERIMENTS[$NEUROLAB_ARRAY_TASK_ID]}"
 python scripts/train.py adapter=$ADAPTER model=$MODEL
 ```
 
@@ -427,17 +444,18 @@ for s in statuses:
     print(f"{s.job_id}: {s.state.value} ({s.elapsed})")
 ```
 
-### Direct Clusters (Jamming)
+### Clusters Without SLURM (jamming, amusing)
+
+The same calls work; the states come from the local scheduler.
 
 ```python
-# job.submit() returned a PID
-pid = job.submit()
+job_id = job.submit()
 
-statuses = monitor_jobs([pid], cluster="jamming")
+statuses = monitor_jobs([job_id], cluster="jamming")
 for s in statuses:
-    print(f"PID {s.job_id}: {s.state.value} ({s.elapsed})")
-    # RUNNING with elapsed time if still alive
-    # COMPLETED if process has exited
+    print(f"{s.job_id}: {s.state.value} ({s.elapsed}) {s.reason}")
+    # PENDING (reason Dependency / Resources), RUNNING, then COMPLETED or FAILED
+    # from the job's exit status
 ```
 
 ### Waiting for Completion
@@ -494,18 +512,18 @@ print(result.tail(n=20))
 print(tail_logs("12345678", cluster="expanse", n_lines=50))
 ```
 
-### Direct Job Logs
+### Logs on Clusters Without SLURM
 
-For non-SLURM jobs, pass the `name` parameter (the job name used when creating the `Job`):
+The same calls work: logs are found by job id. For array task i of job A, pass `"A_i"`.
 
 ```python
-result = get_logs(pid, cluster="jamming", name="test_jepa",
+result = get_logs(job_id, cluster="jamming",
                   log_dir="logs", repo_path="/home/dung/Documents/eb_jepa_eeg")
 
 print(result.tail(n=30))
 
 # Or one-liner
-print(tail_logs(pid, cluster="jamming", name="test_jepa",
+print(tail_logs(job_id, cluster="jamming",
                 repo_path="/home/dung/Documents/eb_jepa_eeg", n_lines=50))
 ```
 
@@ -608,19 +626,19 @@ job = Job(
 # 2. Preview
 print(job.submit(dry_run=True))
 
-# 3. Submit (returns PID immediately, job runs in background)
-pid = job.submit()
-print(f"Running with PID: {pid}")
+# 3. Submit (returns the job id immediately, job runs in background)
+job_id = job.submit()
+print(f"Submitted: {job_id}")
 
-# 4. Monitor (uses ps to check the PID)
-statuses = monitor_jobs([pid], cluster="jamming")
+# 4. Monitor
+statuses = monitor_jobs([job_id], cluster="jamming")
 print(f"Status: {statuses[0].state.value} ({statuses[0].elapsed})")
 
 # 5. Wait for completion
-final = wait_for_jobs([pid], cluster="jamming", poll_interval=10)
+final = wait_for_jobs([job_id], cluster="jamming", poll_interval=10)
 
 # 6. Get logs
-logs = get_logs(pid, cluster="jamming", name=job.name,
+logs = get_logs(job_id, cluster="jamming",
                 repo_path=job.repo_path, log_dir=job.log_dir)
 print(logs.tail(n=30))
 if logs.has_errors:

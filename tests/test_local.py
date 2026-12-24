@@ -10,6 +10,7 @@ import pytest
 from neurolab.jobs import Job, JobState, get_cluster
 from neurolab.jobs.local import (
     format_elapsed,
+    parse_array_spec,
     parse_dependency,
     parse_status_line,
     render_submit,
@@ -72,12 +73,39 @@ def test_wrapper_without_extras():
     assert "flock" not in w and "timeout" not in w and "for dep" not in w
 
 
-def test_submit_rejects_arrays_and_other_dependencies():
+def test_submit_rejects_other_dependencies_and_bad_arrays():
     cfg = get_cluster("amusing")
     with pytest.raises(ValueError):
-        render_submit(_job(array_spec="0-3"), cfg)
-    with pytest.raises(ValueError):
         render_submit(_job(dependency="afterany:1"), cfg)
+    with pytest.raises(ValueError):
+        render_submit(_job(array_spec="x-y"), cfg)
+
+
+@pytest.mark.parametrize("spec,idx,limit", [
+    ("0-3", [0, 1, 2, 3], None), ("0-23%4", list(range(24)), 4),
+    ("1,3,5-7", [1, 3, 5, 6, 7], None), ("0-10:5%2", [0, 5, 10], 2),
+])
+def test_parse_array_spec(spec, idx, limit):
+    assert parse_array_spec(spec) == (idx, limit)
+
+
+def test_array_wrapper():
+    w = render_wrapper(_job(array_spec="0-5%2", time_limit="00:00:30"), get_cluster("amusing"))
+    assert 'echo 6 > "$J/ntasks"' in w
+    assert "for i in 0 1 2 3 4 5; do" in w
+    assert "for w in $(seq 1 2); do worker & done" in w
+    assert "export NEUROLAB_ARRAY_TASK_ID=$i" in w
+    assert '/repo/logs/t_${NEUROLAB_JOB_ID}_$i.out' in w
+    assert "timeout -s TERM -k 60 30 bash" in w
+
+
+def test_array_status_lines():
+    st = parse_status_line(_line(alive="1", started="1500") + "|6|2|1|2")
+    assert st.state == JobState.RUNNING and st.reason == "tasks: 2/6 done, 2 running, 1 failed"
+    task = parse_status_line(_line(id="1_3", alive="1", started="1500") + "|6|0|0|0")
+    assert task.job_id == "1_3" and task.state == JobState.RUNNING and task.reason == ""
+    waiting = parse_status_line(_line(id="1_5", alive="1", started="") + "|6|0|0|0")
+    assert waiting.state == JobState.PENDING
 
 
 def test_submit_quotes_the_command_verbatim():
@@ -117,3 +145,65 @@ def test_parse_status_line_elapsed_and_unknown():
     assert parse_status_line(_line(alive="1", started="1000")).elapsed == "00:16:40"
     assert parse_status_line(_line(alive="1")).elapsed == ""
     assert parse_status_line("12345|0") is None
+
+
+# ── One interface for both modes ─────────────────────────────────────
+
+
+def test_slurm_jobs_export_the_same_ids():
+    from neurolab.jobs.submit import _render_slurm_script
+
+    script = _render_slurm_script(Job(name="t", cluster="delta", repo_path="/r", command="echo"),
+                                  get_cluster("delta"))
+    assert 'export NEUROLAB_JOB_ID="${SLURM_ARRAY_JOB_ID:-$SLURM_JOB_ID}"' in script
+    assert 'export NEUROLAB_ARRAY_TASK_ID="$SLURM_ARRAY_TASK_ID"' in script
+
+
+def _sweep(cluster):
+    from neurolab.jobs import SweepConfig
+
+    return SweepConfig(
+        base=Job(name="sw", cluster=cluster, repo_path="/r", command="", venv="__none__", branch=""),
+        command_template="python t.py a={a} b={b}",
+        parameters={"a": ["1", "2"], "b": ["x", "y", "z"]}, max_concurrent=2)
+
+
+def test_sweep_body_is_the_same_on_both_modes():
+    slurm = _sweep("delta").submit(dry_run=True)
+    local = _sweep("amusing").submit(dry_run=True)
+    for script in (slurm, local):
+        assert 'EXPERIMENTS[$NEUROLAB_ARRAY_TASK_ID]' in script
+        assert "python t.py a=$A b=$B" in script
+        assert "SLURM_ARRAY_TASK_ID]" not in script
+    assert "#SBATCH --array=0-5%2" in slurm
+    assert "for w in $(seq 1 2); do worker & done" in local and "#SBATCH" not in local
+
+
+def test_unknown_local_id_is_unknown(monkeypatch):
+    import subprocess
+
+    from neurolab.jobs import monitor
+
+    monkeypatch.setattr(monitor, "ssh_run", lambda *a, **k: subprocess.CompletedProcess(
+        a, 0, stdout="48231|0\n", stderr=""))
+    (st,) = monitor.monitor_jobs(["48231"], cluster="amusing")
+    assert st.state == JobState.UNKNOWN and st.reason == "no such job on this machine"
+
+
+def test_cancel_rejects_local_task_ids():
+    from neurolab.jobs import cancel_jobs
+
+    with pytest.raises(ValueError):
+        cancel_jobs(["123_4"], cluster="amusing")
+
+
+def test_both_templates_keep_the_command_exit_status():
+    from neurolab.jobs.local import render_job_script
+    from neurolab.jobs.submit import _render_slurm_script
+
+    slurm = _render_slurm_script(Job(name="t", cluster="delta", repo_path="/r", command="false"),
+                                 get_cluster("delta"))
+    local = render_job_script(_job(command="false"), get_cluster("amusing"))
+    for script in (slurm, local):
+        body = script[script.index("false"):]
+        assert body.startswith("false\nrc=$?") and body.rstrip().endswith("exit $rc")
