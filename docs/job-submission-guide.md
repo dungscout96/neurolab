@@ -19,7 +19,7 @@ The flow when you call `job.submit()`:
 2. Build a shell preamble: `cd` into repo, `git checkout`, load modules, activate venv, export env vars
 3. Render a complete script (SLURM batch script or backgrounded shell script)
 4. Pipe the script to `ssh <target> sbatch` (SLURM) or `ssh <target> bash -ls` (direct)
-5. Parse and return the job ID (SLURM job ID or remote PID)
+5. Parse and return the job ID (from SLURM, or from neurolab's local scheduler)
 
 No files are copied to the remote system. Scripts are piped through stdin. Both SLURM and direct submission return immediately — SLURM queues the job, while direct submission backgrounds it with `nohup`.
 
@@ -207,7 +207,7 @@ This prints the complete script that would be piped to the remote cluster, witho
 job_id = job.submit()
 print(f"Submitted: {job_id}")
 # SLURM clusters: returns SLURM job ID (e.g. "12345678")
-# Direct clusters: returns remote PID (e.g. "48231")
+# Other clusters: returns the local scheduler's job id (e.g. "1798127237940153")
 ```
 
 Both return immediately. The job continues running on the remote system.
@@ -254,30 +254,42 @@ python scripts/train.py adapter=lora model=labram
 echo "=== Job $SLURM_JOB_ID finished at $(date) ==="
 ```
 
-**For non-SLURM clusters (jamming):**
+**For non-SLURM clusters (jamming, amusing): the local scheduler**
 
-The script is piped to `ssh 100.113.196.11 bash -ls`. The job is backgrounded with `nohup` so it survives SSH disconnection, and the remote PID is returned immediately.
+The submission script is piped to `ssh <target> bash -ls`. It does not run the job itself; it hands it to neurolab's local scheduler (`neurolab/jobs/local.py`), which behaves like a small SLURM:
 
-```bash
-set -euo pipefail
-cd ~/projects/OpenEEG-Bench
-git checkout main
-git pull --ff-only 2>/dev/null || true
-export HF_HOME="~/.cache/huggingface"
-export MNE_DATA="~/mne_data"
-export WANDB_MODE="online"
+1. It claims a numeric job id (a microsecond timestamp, so ids are never reused) and creates the job's state folder, `<local.state_dir>/<id>/`.
+2. It writes `job.sh` there: the same preamble and command a SLURM batch script would contain.
+3. It starts `run.sh`, a wrapper, with `setsid nohup`, so the job survives the SSH session. It then prints the id.
 
-mkdir -p logs
+The wrapper then does the following:
+- It waits for every `afterok` dependency to complete. If one fails, is cancelled or disappears, the job is cancelled with reason `DependencyNeverSatisfied`, as in SLURM.
+- It waits for a free slot when the profile limits concurrent jobs.
+- It runs `job.sh` under `timeout` when there is a time limit.
+- It records `started`, `ended` and `exit_code` in the state folder.
 
-echo "=== Job train_labram_lora on $(hostname) at $(date) ===" | tee logs/train_labram_lora.out
+Logs go to `<log_dir>/<name>_<id>.out` and `.err`, the same names as on SLURM.
 
-nohup bash -c 'python scripts/train.py adapter=lora model=labram' >> logs/train_labram_lora.out 2> logs/train_labram_lora.err &
-BGPID=$!
-disown $BGPID
-echo "$BGPID"
+| State | Meaning |
+|---|---|
+| `PENDING` | Waiting; `reason` is `Dependency` or `Resources` (no free slot) |
+| `RUNNING` | `job.sh` is running |
+| `COMPLETED` / `FAILED` | Exit code 0 / non-zero, read from the state folder after the process is gone |
+| `TIMEOUT` | Killed at the time limit |
+| `CANCELLED` | `cancel_jobs`, or an `afterok` dependency that did not complete |
+| `NODE_FAIL` | The process is gone without an exit code, e.g. after a reboot |
+
+Profiles configure the scheduler under `local:`. All keys are optional:
+
+```yaml
+local:
+  state_dir: /mnt/win2/dtyoung/.neurolab/jobs  # default ~/.neurolab/jobs
+  max_concurrent: 1        # jobs at once on this machine; 0 (default) = no limit
+  time_limit: "04:00:00"   # default limit; Job.time_limit overrides; none by default
+  poll_seconds: 10         # how often waiting jobs re-check
 ```
 
-Stdout goes to `logs/<name>.out`, stderr to `logs/<name>.err`. You can tail these files over SSH to monitor progress.
+Array jobs (`array_spec`) are SLURM-only. Ids from older neurolab versions, which returned bare PIDs, are still monitored by PID.
 
 ## Environment Variables
 
@@ -403,7 +415,7 @@ python scripts/train.py adapter=$ADAPTER model=$MODEL
 
 ## Monitoring Jobs
 
-`monitor_jobs` automatically picks the right strategy based on cluster type: `squeue`/`sacct` for SLURM, `ps` for PID-based direct jobs.
+`monitor_jobs` automatically picks the right strategy based on cluster type: `squeue`/`sacct` for SLURM, the local scheduler's state folders otherwise. `cancel_jobs(ids, cluster=...)` cancels on either.
 
 ### SLURM Clusters (Expanse, Delta)
 

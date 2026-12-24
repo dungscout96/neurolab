@@ -5,7 +5,9 @@ batch monitoring utilities. All queries run via SSH using the
 cluster's ssh_target.
 
 For SLURM clusters: uses squeue (active) and sacct (completed).
-For non-SLURM clusters: uses ps and /proc to check PID status.
+For non-SLURM clusters: reads the local scheduler's state folders
+(neurolab/jobs/local.py); ids without one are treated as bare PIDs, the
+way older neurolab versions submitted them.
 """
 
 from __future__ import annotations
@@ -101,7 +103,7 @@ def monitor_jobs(
     if cfg.is_hpc:
         return _monitor_slurm(job_ids, cfg)
     else:
-        return _monitor_pids(job_ids, cfg)
+        return _monitor_local(job_ids, cfg)
 
 
 # ── SLURM monitoring ────────────────────────────────────────────────
@@ -176,6 +178,38 @@ def _check_sacct(job_id: str, cluster: ClusterConfig) -> JobStatus | None:
 
 
 # ── PID-based monitoring (non-SLURM) ────────────────────────────────
+
+
+def _monitor_local(job_ids: list[str], cfg: ClusterConfig) -> list[JobStatus]:
+    """Jobs of the local scheduler; unknown ids fall back to PID checks."""
+    from neurolab.jobs.local import parse_status_line, status_script
+
+    if not job_ids:
+        return []
+    result = ssh_run(cfg, "bash -s", stdin=status_script(cfg, job_ids), check=False, timeout=30)
+    known: dict[str, JobStatus] = {}
+    for line in result.stdout.strip().splitlines():
+        st = parse_status_line(line, node=cfg.name)
+        if st is not None:
+            known[st.job_id] = st
+    legacy = [j for j in job_ids if j not in known]
+    if legacy:
+        known.update({s.job_id: s for s in _monitor_pids(legacy, cfg)})
+    return [known[j] for j in job_ids]
+
+
+def cancel_jobs(job_ids: list[str], cluster: str = "expanse") -> None:
+    """Cancel jobs: scancel on SLURM clusters; on others, mark each job
+    cancelled and kill it (a job waiting on it is then cancelled too)."""
+    if not job_ids:
+        return
+    cfg = get_cluster(cluster)
+    if cfg.is_hpc:
+        ssh_run(cfg, "scancel " + " ".join(job_ids), check=False)
+    else:
+        from neurolab.jobs.local import cancel_script
+
+        ssh_run(cfg, "bash -s", stdin=cancel_script(cfg, job_ids), check=False, timeout=30)
 
 
 def _monitor_pids(job_ids: list[str], cfg: ClusterConfig) -> list[JobStatus]:

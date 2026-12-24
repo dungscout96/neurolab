@@ -92,8 +92,9 @@ def get_logs(
     Searches for log files matching common naming patterns in the
     specified log directory on the remote cluster.
 
-    For SLURM jobs, looks for: *_{job_id}.out, slurm-{job_id}.out
-    For direct (PID) jobs, looks for: {name}.out, {name}.err
+    Looks for *_{job_id}.out/.err (SLURM and the local scheduler), then
+    slurm-{job_id}.out; on non-SLURM clusters, then {name}.out/.err, as
+    jobs from older neurolab versions wrote them.
 
     Args:
         job_id: SLURM job ID or PID.
@@ -114,9 +115,10 @@ def get_logs(
     else:
         remote_log_dir = log_dir
 
-    if cfg.is_hpc:
-        _fetch_slurm_logs(result, cfg, remote_log_dir, job_id)
-    else:
+    # Both SLURM and the local scheduler name logs {name}_{job_id}.out/.err.
+    _fetch_slurm_logs(result, cfg, remote_log_dir, job_id)
+    if not cfg.is_hpc and not (result.stdout or result.stderr):
+        # Jobs from older neurolab versions logged to {name}.out/.err.
         _fetch_direct_logs(result, cfg, remote_log_dir, name or job_id)
 
     return result

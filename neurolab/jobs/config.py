@@ -60,6 +60,25 @@ class SlurmDefaults:
     qos: str | None = None
 
 
+@dataclass(frozen=True)
+class LocalDefaults:
+    """Settings for the local (non-SLURM) scheduler, see neurolab/jobs/local.py."""
+
+    state_dir: str = "~/.neurolab/jobs"
+    """Where each job keeps its state (pid, start/end times, exit code), one
+    folder per job id. Must be on the machine that runs the jobs."""
+
+    max_concurrent: int = 0
+    """Jobs allowed to run at once on this machine; the rest wait as PENDING.
+    0 = no limit. Use 1 on a single-GPU workstation."""
+
+    time_limit: str | None = None
+    """Default wall-clock limit (SLURM format, e.g. '04:00:00'); None = none."""
+
+    poll_seconds: int = 10
+    """How often a waiting job re-checks its dependencies and the free slots."""
+
+
 @dataclass
 class ClusterConfig:
     """Complete configuration for a compute environment.
@@ -100,6 +119,9 @@ class ClusterConfig:
 
     scheduler: str = "slurm"
     """Job scheduler type. 'slurm' for HPC, 'local' for direct execution."""
+
+    local: LocalDefaults = field(default_factory=LocalDefaults)
+    """Local scheduler settings (only used when there is no SLURM)."""
 
     @property
     def ssh_target(self) -> str:
@@ -197,6 +219,12 @@ def _load_yaml_profile(path: Path) -> ClusterConfig:
     # Merge env vars from profile and .env file (profile takes precedence)
     env_vars = {**extra_env, **raw.get("env_vars", {})}
 
+    local_raw = raw.get("local") or {}
+    unknown = set(local_raw) - set(LocalDefaults.__dataclass_fields__)
+    if unknown:
+        raise ValueError(f"{path}: unknown keys under local: {sorted(unknown)}")
+    local = LocalDefaults(**local_raw)
+
     return ClusterConfig(
         name=raw.get("name", path.stem),
         hostname_patterns=raw.get("hostname_patterns", []),
@@ -208,6 +236,7 @@ def _load_yaml_profile(path: Path) -> ClusterConfig:
         login_host=raw.get("login_host", ""),
         ssh_alias=raw.get("ssh_alias", ""),
         scheduler=raw.get("scheduler", "slurm" if slurm_raw else "local"),
+        local=local,
     )
 
 

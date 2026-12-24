@@ -40,3 +40,9 @@ env_vars:
   MALLOC_MMAP_THRESHOLD_: "4294967296"  # keep large buffers on the heap
   MALLOC_TRIM_THRESHOLD_: "4294967296"  # don't hand freed memory back each time
   MALLOC_TOP_PAD_: "1073741824"
+
+# Local scheduler (neurolab/jobs/local.py). One RTX 4090: run one job at a
+# time, so jobs don't share the GPU and their elapsed times stay comparable.
+local:
+  state_dir: /mnt/win2/dtyoung/.neurolab/jobs
+  max_concurrent: 1
